@@ -85,6 +85,7 @@
 #include "mavlink_receiver.h"
 #include "mavlink_shell.h"
 #include "mavlink_ulog.h"
+#include "mavlink_crypto.h"
 
 #define DEFAULT_BAUD_RATE       57600
 #define DEFAULT_DEVICE_NAME     "/dev/ttyS1"
@@ -156,7 +157,7 @@ public:
 	mavlink_message_t 	*get_buffer() { return &_mavlink_buffer; }
 
 	mavlink_status_t 	*get_status() { return &_mavlink_status; }
-
+	MAVLinkCrypto &get_crypto() { return _crypto; }
 	/**
 	 * Set the MAVLink version
 	 *
@@ -521,6 +522,10 @@ public:
 	bool radio_status_critical() const { return _radio_status_critical; }
 
 private:
+	//instance and methods for tiny_aes crypto
+	MAVLinkCrypto _crypto;
+	bool init_crypto();
+
 	MavlinkReceiver 	_receiver;
 
 	int			_instance_id{-1};

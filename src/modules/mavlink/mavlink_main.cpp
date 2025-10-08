@@ -135,6 +135,9 @@ Mavlink::Mavlink() :
 
 	_event_sub.subscribe();
 	_telemetry_status_pub.advertise();
+
+	// Initialize tiny_aes crypto
+	init_crypto();
 }
 
 Mavlink::~Mavlink()
@@ -823,18 +826,125 @@ void Mavlink::send_finish()
 	pthread_mutex_unlock(&_send_mutex);
 }
 
-void Mavlink::send_bytes(const uint8_t *buf, unsigned packet_len)
+bool Mavlink::init_crypto()
 {
-	if (!_tx_buffer_low) {
-		if (_buf_fill + packet_len < sizeof(_buf)) {
-			memcpy(&_buf[_buf_fill], buf, packet_len);
-			_buf_fill += packet_len;
+	uint8_t key[16] = {
+		0x43, 0xe0, 0x73, 0xf7, 0x59, 0xcf, 0x2b, 0xa4,		//generated via openSSL
+		0x04, 0x04, 0x8e, 0x08, 0x4f, 0x57, 0x5b, 0xa4
+	};
+
+	//invalid key
+	// uint8_t key[16] = {
+	// 	0x44, 0xe1, 0x74, 0xf7, 0x59, 0xcf, 0x2b, 0xa4,  // Changed first 3 bytes
+	// 	0x04, 0x04, 0x8e, 0x08, 0x4f, 0x57, 0x5b, 0xa4
+	// };
+
+	// Reset crypto state
+	_crypto.reset_stream_position();
+	PX4_INFO("MAVLink crypto initialized and reset");
+
+	PX4_INFO("MAVLink tiny_aes encryption initialized");
+	return _crypto.init(key);
+}
+
+void Mavlink::send_bytes(const uint8_t *buf, unsigned len)
+{
+	// test with encryption enabled for all traffic
+
+	if (ENCRYPT_ALL_TRAFFIC && len > 0) {
+		// Create a copy of the buffer for encryption
+		uint8_t *encrypted_buf = new uint8_t[len];
+		memcpy(encrypted_buf, buf, len);
+
+#ifdef MAVLINK_ENCRYPT_DEBUG
+		PX4_INFO("=== ENCRYPTING ALL TRAFFIC ===");
+		PX4_INFO("Buffer size: %u bytes", len);
+		PX4_INFO("Original (first 4 bytes): 0x%02x 0x%02x 0x%02x 0x%02x",
+			 buf[0], buf[1], buf[2], buf[3]);
+#endif
+
+		// test with new encrypt_buffer_stream function
+		bool success = _crypto.encrypt_buffer_stream(encrypted_buf, len);
+
+		if (success) {
+#ifdef MAVLINK_ENCRYPT_DEBUG
+			PX4_INFO("Encrypted (first 4 bytes): 0x%02x 0x%02x 0x%02x 0x%02x",
+				 encrypted_buf[0], encrypted_buf[1], encrypted_buf[2], encrypted_buf[3]);
+			PX4_INFO("=== ENCRYPTION SUCCESS ===");
+#endif
+
+			// Use encrypted buffer
+			if (!_tx_buffer_low) {
+				if (_buf_fill + len < sizeof(_buf)) {
+					memcpy(&_buf[_buf_fill], encrypted_buf, len);
+					_buf_fill += len;
+					uint32_t marker = ENCRYPTION_MARKER;
+					memcpy(&_buf[_buf_fill], &marker, sizeof(marker));
+					_buf_fill += sizeof(marker);
+
+				} else {
+					perf_count(_send_byte_error_perf);
+					PX4_WARN("Send buffer full - packet dropped");
+				}
+
+			} else {
+				PX4_WARN("TX buffer low - packet dropped");
+			}
 
 		} else {
-			perf_count(_send_byte_error_perf);
+#ifdef MAVLINK_ENCRYPT_DEBUG
+			PX4_INFO("=== ENCRYPTION FAILED - SENDING ORIGINAL ===");
+#endif
+
+			// original logic for sending bytes if encrption failed
+			if (!_tx_buffer_low) {
+				if (_buf_fill + len < sizeof(_buf)) {
+					memcpy(&_buf[_buf_fill], buf, len);
+					_buf_fill += len;
+
+				} else {
+					perf_count(_send_byte_error_perf);
+					PX4_WARN("Send buffer full - packet dropped");
+				}
+
+			} else {
+				PX4_WARN("TX buffer low - packet dropped");
+			}
+		}
+
+		delete[] encrypted_buf;
+
+	} else {
+		// OG send_bytes logic (unencrypted)
+		if (!_tx_buffer_low) {
+			if (_buf_fill + len + sizeof(uint32_t) < sizeof(_buf)) {
+				memcpy(&_buf[_buf_fill], buf, len);
+				_buf_fill += len;
+
+			} else {
+				perf_count(_send_byte_error_perf);
+				PX4_WARN("Send buffer full - packet dropped");
+			}
+
+		} else {
+			PX4_WARN("TX buffer low - packet dropped");
 		}
 	}
 }
+
+
+// void Mavlink::send_bytes(const uint8_t *buf, unsigned packet_len)
+// {
+// 	if (!_tx_buffer_low) {
+// 		if (_buf_fill + packet_len < sizeof(_buf)) {
+// 			memcpy(&_buf[_buf_fill], buf, packet_len);
+// 			_buf_fill += packet_len;
+
+// 		} else {
+// 			perf_count(_send_byte_error_perf);
+// 		}
+// 	}
+// }
 
 #ifdef MAVLINK_UDP
 void Mavlink::find_broadcast_address()
@@ -1403,6 +1513,7 @@ Mavlink::configure_streams_to_default(const char *configure_single_stream)
 		configure_stream_local("ATTITUDE", 15.0f);
 		configure_stream_local("ATTITUDE_QUATERNION", 10.0f);
 		configure_stream_local("ATTITUDE_TARGET", 2.0f);
+		configure_stream_local("AUTH_KEY", 0.2f);
 		configure_stream_local("AVAILABLE_MODES", 0.3f);
 		configure_stream_local("BATTERY_STATUS", 0.5f);
 		configure_stream_local("CAMERA_IMAGE_CAPTURED", unlimited_rate);
@@ -1440,6 +1551,7 @@ Mavlink::configure_streams_to_default(const char *configure_single_stream)
 		configure_stream_local("SERVO_OUTPUT_RAW_0", 1.0f);
 		configure_stream_local("SYS_STATUS", 1.0f);
 		configure_stream_local("TIME_ESTIMATE_TO_TARGET", 1.0f);
+		configure_stream_local("UTM_GLOBAL_POSITION", 0.5f);
 		configure_stream_local("VFR_HUD", 4.0f);
 		configure_stream_local("VIBRATION", 0.1f);
 		configure_stream_local("WIND_COV", 0.5f);
@@ -1465,6 +1577,7 @@ Mavlink::configure_streams_to_default(const char *configure_single_stream)
 		configure_stream_local("LOCAL_POSITION_NED", 30.0f);
 		configure_stream_local("ATTITUDE", 100.0f);
 		configure_stream_local("ALTITUDE", 10.0f);
+		configure_stream_local("AUTH_KEY", 0.2f);
 		configure_stream_local("DISTANCE_SENSOR", 10.0f);
 		configure_stream_local("ESC_INFO", 10.0f);
 		configure_stream_local("ESC_STATUS", 10.0f);
@@ -1509,6 +1622,7 @@ Mavlink::configure_streams_to_default(const char *configure_single_stream)
 		configure_stream_local("SYSTEM_TIME", 1.0f);
 		configure_stream_local("TIME_ESTIMATE_TO_TARGET", 1.0f);
 		configure_stream_local("TRAJECTORY_REPRESENTATION_WAYPOINTS", 5.0f);
+		configure_stream_local("UTM_GLOBAL_POSITION", 1.0f);
 		configure_stream_local("VFR_HUD", 10.0f);
 		configure_stream_local("VIBRATION", 0.5f);
 		configure_stream_local("WIND_COV", 10.0f);
@@ -1574,6 +1688,7 @@ Mavlink::configure_streams_to_default(const char *configure_single_stream)
 		configure_stream_local("SERVO_OUTPUT_RAW_0", 1.0f);
 		configure_stream_local("SYS_STATUS", 5.0f);
 		configure_stream_local("TRAJECTORY_REPRESENTATION_WAYPOINTS", 5.0f);
+		configure_stream_local("UTM_GLOBAL_POSITION", 1.0f);
 		configure_stream_local("VFR_HUD", 4.0f);
 		configure_stream_local("VIBRATION", 0.5f);
 		configure_stream_local("WIND_COV", 1.0f);
@@ -1633,6 +1748,7 @@ Mavlink::configure_streams_to_default(const char *configure_single_stream)
 		configure_stream_local("ATTITUDE", 50.0f);
 		configure_stream_local("ATTITUDE_QUATERNION", 50.0f);
 		configure_stream_local("ATTITUDE_TARGET", 8.0f);
+		configure_stream_local("AUTH_KEY", 0.2f);
 		configure_stream_local("AVAILABLE_MODES", 0.3f);
 		configure_stream_local("BATTERY_STATUS", 0.5f);
 		configure_stream_local("CAMERA_IMAGE_CAPTURED", unlimited_rate);
@@ -1648,8 +1764,6 @@ Mavlink::configure_streams_to_default(const char *configure_single_stream)
 		configure_stream_local("GPS_GLOBAL_ORIGIN", 1.0f);
 		configure_stream_local("GPS_RAW_INT", unlimited_rate);
 		configure_stream_local("GPS_STATUS", 1.0f);
-		configure_stream_local("GIMBAL_DEVICE_ATTITUDE_STATUS", 0.5f);
-		configure_stream_local("GIMBAL_MANAGER_STATUS", 0.5f);
 		configure_stream_local("HIGHRES_IMU", 50.0f);
 		configure_stream_local("HOME_POSITION", 0.5f);
 		configure_stream_local("HYGROMETER_SENSOR", 1.0f);
@@ -1674,6 +1788,7 @@ Mavlink::configure_streams_to_default(const char *configure_single_stream)
 		configure_stream_local("SYS_STATUS", 1.0f);
 		configure_stream_local("SYSTEM_TIME", 1.0f);
 		configure_stream_local("TIME_ESTIMATE_TO_TARGET", 1.0f);
+		configure_stream_local("UTM_GLOBAL_POSITION", 1.0f);
 		configure_stream_local("VFR_HUD", 20.0f);
 		configure_stream_local("VIBRATION", 2.5f);
 		configure_stream_local("WIND_COV", 10.0f);
@@ -1758,6 +1873,7 @@ Mavlink::configure_streams_to_default(const char *configure_single_stream)
 		configure_stream_local("SYSTEM_TIME", 2.0f);
 		configure_stream_local("TIME_ESTIMATE_TO_TARGET", 1.0f);
 		configure_stream_local("TRAJECTORY_REPRESENTATION_WAYPOINTS", 5.0f);
+		configure_stream_local("UTM_GLOBAL_POSITION", 1.0f);
 		configure_stream_local("VFR_HUD", 4.0f);
 		configure_stream_local("VIBRATION", 0.5f);
 		configure_stream_local("WIND_COV", 1.0f);
@@ -2077,6 +2193,11 @@ Mavlink::task_main(int argc, char *argv[])
 
 		/* USB has no baudrate, but use a magic number for 'fast' */
 		_baudrate = 2000000;
+
+		if (_mode == MAVLINK_MODE_COUNT) {
+			_mode = MAVLINK_MODE_CONFIG;
+		}
+
 		_ftp_on = true;
 		_is_usb_uart = true;
 
@@ -2201,24 +2322,11 @@ Mavlink::task_main(int argc, char *argv[])
 
 	/* open the UART device after setting the instance, as it might block */
 	if (get_protocol() == Protocol::SERIAL) {
+		_uart_fd = mavlink_open_uart(_baudrate, _device_name, _flow_control);
 
-		// NOTE: we attempt to open the port multiple times due to sercon returning before
-		// the port is ready to be opened. This avoids needing to sleep() after sercon_main.
-		int attempts = 0;
-		static const int max_attempts = 3;
-
-		while (_uart_fd < 0) {
-			_uart_fd = mavlink_open_uart(_baudrate, _device_name, _flow_control);
-			attempts++;
-
-			if (_uart_fd < 0 && attempts < max_attempts) {
-				PX4_ERR("could not open %s, retrying", _device_name);
-				px4_usleep(1_s);
-
-			} else if (_uart_fd < 0) {
-				PX4_ERR("failed to open %s after %d attempts, exiting!", _device_name, attempts);
-				return PX4_ERROR;
-			}
+		if (_uart_fd < 0) {
+			PX4_ERR("could not open %s", _device_name);
+			return PX4_ERROR;
 		}
 	}
 

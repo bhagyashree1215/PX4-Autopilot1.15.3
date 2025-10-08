@@ -109,6 +109,7 @@ px4_add_module(
 	SRCS
 		mavlink.c
 		mavlink_command_sender.cpp
+		mavlink_crypto.cpp
 		mavlink_events.cpp
 		mavlink_ftp.cpp
 		mavlink_log_handler.cpp
@@ -140,6 +141,7 @@ px4_add_module(
 		geo
 		mavlink_c
 		timesync
+		tiny_aes
 		tunes
 		variable_length_ringbuffer
 		version

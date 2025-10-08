@@ -1,0 +1,9 @@
+#!/bin/sh
+#
+# PixFlamingo board extras
+#
+echo "Starting PixFlamingo GPS"
+gps start -d /dev/ttyS1
+
+
+

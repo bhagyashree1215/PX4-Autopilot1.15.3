@@ -460,6 +460,8 @@ else
 	# Start the navigator.
 	#
 	navigator start
+	# GPS auto-start fallback for boards with parameter mapping issues
+
 
 	#
 	# Start a thermal calibration if required.
@@ -517,6 +519,9 @@ else
 		. $BOARD_RC_EXTRAS
 	fi
 	unset BOARD_RC_EXTRAS
+
+
+
 
 	#
 	# Start any custom addons from the sdcard.
@@ -600,5 +605,15 @@ unset VEHICLE_TYPE
 
 #
 # Boot is complete, inform MAVLink app(s) that the system is now fully up and running.
+
+
 #
+echo "Applying delayed dataman/navigator restart..."
+usleep 2000000  # Wait 2 seconds for full system initialization
+navigator stop
+dataman stop
+usleep 500000
+dataman start
+navigator start
+echo "Final dataman/navigator restart complete"
 mavlink boot_complete
